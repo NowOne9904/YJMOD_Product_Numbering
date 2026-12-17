@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as cheerio from 'cheerio';
-import { createClient } from '@supabase/supabase-js';
+import { supabase as supabaseClient } from '@/utils/supabase';
 
 export async function POST(req: Request) {
     try {
@@ -11,11 +11,6 @@ export async function POST(req: Request) {
         }
 
         console.log(`[Relay Sync] Scaling Category: ${category}, Pages: ${pageStart}~${pageStart + (pageCount - 1)}`);
-
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-        const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-        const supabaseClient = createClient(supabaseUrl, serviceKey || supabaseAnonKey);
 
         // 세션 쿠키가 이미 있으면 핸드셰이크 요청을 건너뛰어 왕복을 줄인다.
         let cookies: string = providedCookies || '';
