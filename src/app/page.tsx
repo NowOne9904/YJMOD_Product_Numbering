@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, useMemo, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { supabase } from "@/utils/supabase";
 import {
   Plus,
   RefreshCw,
@@ -31,7 +30,8 @@ import {
   Maximize2,
   LayoutGrid,
   ChevronDown,
-  History
+  History,
+  LogOut
 } from "lucide-react";
 import { useTheme } from "next-themes";
 
@@ -218,23 +218,22 @@ export default function Home() {
 
   const fetchProducts = useCallback(async () => {
     setLoading(true);
-    let query = supabase.from("product_codes").select("*");
-    if (sortBy === "num") query = query.order("category", { ascending: true }).order("sequence_number", { ascending: sortOrder === "asc" });
-    else if (sortBy === "category") query = query.order("category", { ascending: sortOrder === "asc" });
-    else query = query.order("created_at", { ascending: sortOrder === "asc" });
-
-    const { data, error } = await query;
-    if (!error) setProducts(data || []);
+    try {
+      const res = await fetch(`/api/codes?sortBy=${sortBy}&sortOrder=${sortOrder}`, { cache: "no-store" });
+      if (res.status === 401) { window.location.href = "/login"; return; }
+      const result = await res.json();
+      if (result.success) setProducts(result.data || []);
+    } catch (e) { }
     setLoading(false);
   }, [sortBy, sortOrder]);
 
+
   const fetchSyncLogs = useCallback(async () => {
-    const { data } = await supabase
-      .from("sync_logs")
-      .select("*")
-      .order("finished_at", { ascending: false })
-      .limit(20);
-    setSyncLogs(data || []);
+    try {
+      const res = await fetch("/api/sync-log", { cache: "no-store" });
+      const result = await res.json();
+      setSyncLogs(result.success ? (result.data || []) : []);
+    } catch (e) { setSyncLogs([]); }
   }, []);
 
   useEffect(() => {
@@ -255,10 +254,18 @@ export default function Home() {
         setConfirmDialog(p => ({ ...p, open: false }));
 
         // 다른 사용자가 이미 동기화 중이면 서버 측 잠금을 획득하지 못해 여기서 막힌다.
-        const { data: lockAcquired, error: lockError } = await supabase.rpc('acquire_sync_lock', {
-          p_locked_by: syncClientIdRef.current,
-          p_stale_seconds: 900
-        });
+        let lockAcquired = false;
+        let lockError: { message: string } | null = null;
+        try {
+          const lockRes = await fetch("/api/sync-lock", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "acquire", locked_by: syncClientIdRef.current })
+          });
+          const lockResult = await lockRes.json();
+          if (lockResult.success) lockAcquired = !!lockResult.acquired;
+          else lockError = { message: lockResult.error || `HTTP ${lockRes.status}` };
+        } catch (e: any) { lockError = { message: e.message }; }
         if (lockError) {
           alert(`동기화 잠금 확인 중 오류가 발생했습니다: ${lockError.message}`);
           return;
@@ -280,7 +287,12 @@ export default function Home() {
         let hadError = false;
         try {
           if (isFullReset) {
-            await fetch("/api/reset-db", { method: "POST" });
+            const resetRes = await fetch("/api/reset-db", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ confirm: "FULL_MIRROR" })
+            });
+            if (!resetRes.ok) throw new Error("DB 초기화가 거부되었습니다.");
           }
           const categories = ["GY", "DY", "VY", "OY", "HY"];
           const chunksPerCategory = 10;
@@ -348,7 +360,11 @@ export default function Home() {
           console.error('[handleSync] 동기화 중 에러 발생:', e);
           alert(`동기화 중 오류가 발생했습니다: ${e.message}`);
         } finally {
-          await supabase.rpc('release_sync_lock');
+          await fetch("/api/sync-lock", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "release" })
+          }).catch(() => { });
           try {
             await fetch("/api/sync-log", {
               method: "POST",
@@ -380,8 +396,16 @@ export default function Home() {
       type: 'danger',
       onConfirm: async () => {
         setConfirmDialog(p => ({ ...p, open: false }));
-        const { error } = await supabase.from("product_codes").delete().eq("id", id);
-        if (error) alert("삭제 실패");
+        let ok = false;
+        try {
+          const res = await fetch("/api/delete-code", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id })
+          });
+          ok = (await res.json()).success;
+        } catch (e) { }
+        if (!ok) alert("삭제 실패");
         else setProducts(products.filter(p => p.id !== id));
       }
     });
@@ -393,8 +417,17 @@ export default function Home() {
     let finalUrls = [...editUrls];
     if (currentEditUrl.trim()) finalUrls.push(currentEditUrl.trim());
     const urlString = Array.from(new Set(finalUrls)).join(', ');
-    const { error } = await supabase.from("product_codes").update({ product_url: urlString }).eq("id", id);
-    if (!error) {
+    let ok = false;
+    try {
+      const res = await fetch("/api/update-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, product_url: urlString })
+      });
+      ok = (await res.json()).success;
+    } catch (e) { }
+    if (!ok) alert("수정 실패");
+    else {
       setProducts(products.map(p => p.id === id ? { ...p, product_url: urlString } : p));
       setEditingId(null);
       setIsModalOpen(false);
@@ -560,6 +593,11 @@ export default function Home() {
                 데스크탑 앱
               </button>
             )}
+            <form method="post" action="/api/logout">
+              <button type="submit" title="로그아웃" className="p-2 bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-lg hover:bg-white dark:hover:bg-slate-800 transition-all">
+                <LogOut className="w-4 h-4" />
+              </button>
+            </form>
             <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} className="p-2 bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-lg hover:bg-white dark:hover:bg-slate-800 transition-all border border-slate-200 dark:border-white/5">
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>

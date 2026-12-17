@@ -1,6 +1,19 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabase';
 
+export const dynamic = 'force-dynamic';
+
+// 최근 동기화 기록 20건
+export async function GET() {
+    const { data, error } = await supabase
+        .from('sync_logs')
+        .select('*')
+        .order('finished_at', { ascending: false })
+        .limit(20);
+    if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: true, data: data || [] });
+}
+
 export async function POST(req: Request) {
     try {
         const { type, status, items_found, triggered_by, started_at } = await req.json();
